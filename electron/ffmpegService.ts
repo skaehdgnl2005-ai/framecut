@@ -228,9 +228,17 @@ function buildImageEncodingArgs(format: ImageFormat, quality: number): string[] 
   return ['-c:v', 'mjpeg', '-q:v', String(qv)];
 }
 
+// ffmpeg's -ss drops every frame whose PTS is earlier than the seek point, so seeking even slightly
+// past a frame returns the next one. Aim 2ms early: enough to absorb float error and containers that
+// round PTS to 1ms (mkv/webm), and still under half a frame at 240fps.
+const SEEK_MARGIN = 0.002;
+
+function seekTimeForFrame(timestamp: number): number {
+  return Math.max(0, timestamp - SEEK_MARGIN);
+}
+
 function buildHybridSeekArgs(videoPath: string, timestamp: number): string[] {
-  // Small +0.5ms epsilon prevents landing just before target frame due to float precision
-  const target = Math.max(0, timestamp) + 0.0005;
+  const target = seekTimeForFrame(timestamp);
   const fastSeek = Math.max(0, target - 1.5);
   const accurateSeek = Math.max(0, target - fastSeek);
 
@@ -266,6 +274,10 @@ export async function extractSingleFrame(
   ];
 
   await runCommandBuffer('ffmpeg', args, jobId);
+  // ffmpeg exits 0 without writing a file when the seek point is past the last frame
+  if (!fs.existsSync(outputPath)) {
+    throw new Error(`프레임 #${options.frameNumber}을 찾을 수 없습니다.`);
+  }
 
   return {
     outputPath,
@@ -300,7 +312,7 @@ export async function extractSingleThumbDataUrl(
     '-loglevel',
     'error',
     '-ss',
-    Math.max(0, timestamp + 0.0005).toFixed(4),
+    seekTimeForFrame(timestamp).toFixed(6),
     '-i',
     videoPath,
     '-frames:v',
@@ -376,7 +388,7 @@ export async function getNeighborFrames(
   const frameCount = endFrame - startFrame + 1;
   if (frameCount <= 0) return [];
 
-  const startTs = startFrame / safeFps + 0.0005;
+  const startTs = seekTimeForFrame(startFrame / safeFps);
   const fastSeek = Math.max(0, startTs - 1.5);
   const accurateSeek = Math.max(0, startTs - fastSeek);
 
@@ -499,19 +511,18 @@ export async function intervalExtractFrames(
   const { jobId, startTime, endTime, mode, step, fps } = options;
   const safeFps = fps > 0 ? fps : 30;
   const safeStep = Math.max(0.05, step);
+  const lastFrame = (await probeVideo(options.videoPath)).totalFrames - 1;
   const frames: Array<{ frameNumber: number; timestamp: number }> = [];
 
   if (mode === 'seconds') {
     for (let t = startTime; t <= endTime + 0.0001; t += safeStep) {
-      frames.push({
-        frameNumber: Math.round(t * safeFps),
-        timestamp: t,
-      });
+      const frameNumber = Math.min(lastFrame, Math.round(t * safeFps));
+      frames.push({ frameNumber, timestamp: frameNumber / safeFps });
       if (frames.length >= 2000) break;
     }
   } else {
     const startFrame = Math.round(startTime * safeFps);
-    const endFrame = Math.round(endTime * safeFps);
+    const endFrame = Math.min(lastFrame, Math.round(endTime * safeFps));
     const frameStep = Math.max(1, Math.round(safeStep));
     for (let f = startFrame; f <= endFrame; f += frameStep) {
       frames.push({

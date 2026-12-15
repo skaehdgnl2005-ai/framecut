@@ -10,7 +10,8 @@
     "dev": "npm run build:electron && concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
     "build": "vite build && npm run build:electron",
     "start": "electron .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/frame-accuracy.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",
